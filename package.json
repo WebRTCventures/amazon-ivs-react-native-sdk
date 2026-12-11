@@ -98,6 +98,7 @@
     "react-native": ">=0.81.0"
   },
   "workspaces": [
+    ".",
     "example"
   ],
   "packageManager": "yarn@4.11.0",
