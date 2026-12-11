@@ -92,6 +92,13 @@ export type IVSStageProviderProps = {
   joinOptions?: JoinOptions;
 };
 
+/**
+ * Teardowns queued by an effect cleanup and not yet run, by stage. Shared by
+ * all providers so that one mounting can run another's before it reads native
+ * state.
+ */
+const queuedTeardowns = new Map<IVSStage, () => void>();
+
 function upsertParticipant(
   list: IVSParticipantInfo[],
   participant: IVSParticipantInfo
@@ -171,7 +178,6 @@ export function IVSStageProvider({
   // State, not a ref: the instance is replaced when its effects are re-created
   // after a teardown that really ran (see the mount effect).
   const [stage, setStage] = useState(() => new IVSStage());
-  const pendingTeardown = useRef<{ cancelled: boolean } | null>(null);
   const retiredStage = useRef<IVSStage | null>(null);
 
   const [connectionState, setConnectionState] =
@@ -189,6 +195,8 @@ export function IVSStageProvider({
   const [error, setError] = useState<IVSError | null>(null);
 
   // Last committed values, restored when an optimistic toggle is rejected.
+  // With overlapping calls that is a guess, so the rejection also re-reads
+  // native state (see resyncAfterRejection).
   const committed = useRef({
     publishEnabled,
     microphoneEnabled,
@@ -237,6 +245,10 @@ export function IVSStageProvider({
     setConnectionState(state.connectionState);
   }, [stage]);
 
+  const resyncAfterRejection = useCallback(() => {
+    refreshLocalMediaFlags().catch(() => undefined);
+  }, [refreshLocalMediaFlags]);
+
   useEffect(() => {
     if (retiredStage.current === stage) {
       // The teardown ran and the effects are being created again (an
@@ -247,10 +259,13 @@ export function IVSStageProvider({
       return;
     }
     // StrictMode and Fast Refresh replay effects (cleanup, then setup) within
-    // one tick. Cancel the teardown the cleanup queued and keep the instance.
-    if (pendingTeardown.current != null) {
-      pendingTeardown.current.cancelled = true;
-      pendingTeardown.current = null;
+    // one tick: drop the teardown our cleanup queued and keep the instance.
+    // On a first mount, a provider unmounted in the same commit is torn down
+    // now, so its leave reaches native before this one reads state and joins.
+    if (!queuedTeardowns.delete(stage)) {
+      for (const teardown of Array.from(queuedTeardowns.values())) {
+        teardown();
+      }
     }
 
     let cancelled = false;
@@ -376,14 +391,8 @@ export function IVSStageProvider({
     return () => {
       cancelled = true;
       unsubscribers.forEach((unsub) => unsub());
-      const teardown = { cancelled: false };
-      pendingTeardown.current = teardown;
-      // Deferred by a microtask so an effect replay can cancel it. A real
-      // unmount has no re-run, so the instance leaves and is disposed.
-      Promise.resolve().then(() => {
-        if (teardown.cancelled) {
-          return;
-        }
+      const teardown = () => {
+        queuedTeardowns.delete(stage);
         retiredStage.current = stage;
         stage
           .leave()
@@ -391,6 +400,14 @@ export function IVSStageProvider({
           .finally(() => {
             stage.dispose();
           });
+      };
+      // Queued, not run: a replay drops it, and a real unmount runs it one
+      // microtask later unless a mounting provider ran it first.
+      queuedTeardowns.set(stage, teardown);
+      Promise.resolve().then(() => {
+        if (queuedTeardowns.get(stage) === teardown) {
+          teardown();
+        }
       });
     };
     // Intentionally mount-once for the Stage instance lifetime.
@@ -492,12 +509,13 @@ export function IVSStageProvider({
         await refreshLocalMediaFlags();
       } catch (e) {
         setPublishEnabledState(previous);
+        resyncAfterRejection();
         const ivsError = IVSError.fromUnknown(e);
         setError(ivsError);
         throw ivsError;
       }
     },
-    [stage, refreshLocalMediaFlags]
+    [stage, refreshLocalMediaFlags, resyncAfterRejection]
   );
 
   const setMicrophoneEnabled = useCallback(
@@ -508,12 +526,13 @@ export function IVSStageProvider({
         await stage.setMicrophoneEnabled(enabled);
       } catch (e) {
         setMicrophoneEnabledState(previous);
+        resyncAfterRejection();
         const ivsError = IVSError.fromUnknown(e);
         setError(ivsError);
         throw ivsError;
       }
     },
-    [stage]
+    [stage, resyncAfterRejection]
   );
 
   const setCameraEnabled = useCallback(
@@ -524,12 +543,13 @@ export function IVSStageProvider({
         await stage.setCameraEnabled(enabled);
       } catch (e) {
         setCameraEnabledState(previous);
+        resyncAfterRejection();
         const ivsError = IVSError.fromUnknown(e);
         setError(ivsError);
         throw ivsError;
       }
     },
-    [stage]
+    [stage, resyncAfterRejection]
   );
 
   const setCameraPosition = useCallback(

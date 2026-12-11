@@ -508,6 +508,78 @@ describe('IVSStageProvider lifecycle', () => {
     expect(mockNative().module.leaveStage).not.toHaveBeenCalled();
   });
 
+  it('a child that joins in a mount effect ends connected under StrictMode', async () => {
+    let ctx: ReturnType<typeof useStage> | null = null;
+    function JoinOnMount() {
+      ctx = useStage();
+      const { join } = ctx;
+      React.useEffect(() => {
+        join('token').catch(() => undefined);
+      }, [join]);
+      return null;
+    }
+    render(
+      <React.StrictMode>
+        <IVSStageProvider>
+          <JoinOnMount />
+        </IVSStageProvider>
+      </React.StrictMode>
+    );
+    await settle();
+    expect(ctx!.connectionState).toBe('connected');
+    expect(IVSStage._getActiveStageForTests()).toBe(ctx!.stage);
+  });
+
+  it('sibling providers both keep their stage under StrictMode', async () => {
+    const stages: IVSStage[] = [];
+    function StageProbe({ index }: { index: number }) {
+      stages[index] = useStage().stage;
+      return null;
+    }
+    render(
+      <React.StrictMode>
+        <IVSStageProvider>
+          <StageProbe index={0} />
+        </IVSStageProvider>
+        <IVSStageProvider>
+          <StageProbe index={1} />
+        </IVSStageProvider>
+      </React.StrictMode>
+    );
+    await settle();
+    expect(mockNative().module.leaveStage).not.toHaveBeenCalled();
+    await expect(stages[0]!.readState()).resolves.toBeDefined();
+    await expect(stages[1]!.readState()).resolves.toBeDefined();
+  });
+
+  it('a provider replaced while joined leaves before the new one joins', async () => {
+    let ctx: ReturnType<typeof useStage> | null = null;
+    function StageProbe() {
+      ctx = useStage();
+      return null;
+    }
+    const tree = (room: string) => (
+      <IVSStageProvider key={room} token={`token-${room}`}>
+        <StageProbe />
+      </IVSStageProvider>
+    );
+    const view = render(tree('a'));
+    await settle();
+    expect(ctx!.connectionState).toBe('connected');
+
+    view.rerender(tree('b'));
+    await settle();
+    const { joinStage, leaveStage } = mockNative().module;
+    expect(joinStage).toHaveBeenCalledTimes(2);
+    expect(joinStage).toHaveBeenLastCalledWith('token-b', { publish: false });
+    // The old provider's leave is sent before the new one reads native state.
+    expect((leaveStage as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (joinStage as jest.Mock).mock.invocationCallOrder[1]!
+    );
+    expect(ctx!.connectionState).toBe('connected');
+    expect(IVSStage._getActiveStageForTests()).toBe(ctx!.stage);
+  });
+
   it('leaves and disposes its stage on unmount', async () => {
     let stage: IVSStage | null = null;
     function StageProbe() {
@@ -627,6 +699,36 @@ describe('IVSStageProvider failure handling', () => {
       expect(media![flag]).toBe(current);
     }
   );
+
+  it('overlapping toggles settle on native state when the later one is rejected', async () => {
+    let media: ReturnType<typeof useLocalMedia> | null = null;
+    function MediaProbe() {
+      media = useLocalMedia();
+      return null;
+    }
+    render(
+      <IVSStageProvider>
+        <MediaProbe />
+      </IVSStageProvider>
+    );
+    await settle();
+    const setMic = mockNative().module.setMicrophoneEnabled as jest.Mock;
+    setMic.mockImplementationOnce(async (enabled: boolean) => {
+      mockNative().state.microphoneEnabled = enabled;
+    });
+    setMic.mockRejectedValueOnce(new Error('transient'));
+
+    // Both start before a re-render, so the second one's "previous" is stale.
+    await act(async () => {
+      await Promise.all([
+        media!.setMicrophoneEnabled(false),
+        media!.setMicrophoneEnabled(true).catch(() => undefined),
+      ]);
+    });
+    await settle();
+    expect(mockNative().state.microphoneEnabled).toBe(false);
+    expect(media!.microphoneEnabled).toBe(false);
+  });
 
   it('applies events after a failed start-up read', async () => {
     let ids: string[] = [];
