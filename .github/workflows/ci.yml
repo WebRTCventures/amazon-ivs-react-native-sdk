@@ -8,6 +8,9 @@ on:
   push:
     branches: [main, feat/sdk-v1]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
