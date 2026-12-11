@@ -38,8 +38,7 @@
     "typecheck": "tsc",
     "lint": "eslint \"**/*.{js,ts,tsx}\"",
     "test": "jest",
-    "docs:api": "typedoc",
-    "release": "changeset publish"
+    "docs:api": "typedoc"
   },
   "keywords": [
     "react-native",

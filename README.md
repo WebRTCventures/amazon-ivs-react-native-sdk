@@ -111,6 +111,7 @@ yarn example ios    # or: yarn example android
 | [Adding a feature](docs/adding-a-feature.md) | Contributor checklist |
 | [Upgrading native SDK](docs/upgrading-the-native-sdk.md) | Bump AAR + podspec together |
 | [Release checklist](docs/release-checklist.md) | Manual two-platform pass |
+| [Releasing](docs/releasing.md) | Version PR, tag, publish from CI |
 | [Troubleshooting](docs/troubleshooting.md) | Emulator, preview, pod install |
 | [Contributing](CONTRIBUTING.md) | Dev workflow |
 | [ADRs](docs/adr/) | Architecture decision records |
