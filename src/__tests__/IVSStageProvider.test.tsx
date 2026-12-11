@@ -11,6 +11,7 @@ import { IVSStage } from '../core/IVSStage';
 import { IVSStageProvider } from '../react/IVSStageProvider';
 import {
   useAudioRoute,
+  useLocalMedia,
   useParticipants,
   useParticipantStreams,
   useStage,
@@ -438,5 +439,225 @@ describe('IVSStageProvider audio route and errors', () => {
       clear();
     });
     expect(errors[errors.length - 1]).toBeNull();
+  });
+});
+
+function resetMock() {
+  IVSStage._resetActiveStageForTests();
+  jest.clearAllMocks();
+  const mock = mockNative();
+  mock.state.connectionState = 'disconnected';
+  mock.state.publishEnabled = false;
+  mock.state.publishState = 'notPublished';
+  mock.state.microphoneEnabled = true;
+  mock.state.cameraEnabled = true;
+  mock.state.participants = [];
+}
+
+/** Lets pending promises and the deferred teardown settle. */
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+describe('IVSStageProvider lifecycle', () => {
+  beforeEach(resetMock);
+  afterEach(() => {
+    IVSStage._resetActiveStageForTests();
+  });
+
+  it('keeps one working stage when StrictMode replays its effects', async () => {
+    let ids: string[] = [];
+    let ctx: ReturnType<typeof useStage> | null = null;
+    function LifecycleProbe() {
+      ids = useParticipants().map((p) => p.participantId);
+      ctx = useStage();
+      return null;
+    }
+    render(
+      <React.StrictMode>
+        <IVSStageProvider>
+          <LifecycleProbe />
+        </IVSStageProvider>
+      </React.StrictMode>
+    );
+    await settle();
+    expect(mockNative().module.leaveStage).not.toHaveBeenCalled();
+
+    await act(async () => {
+      mockNative().emit.participantJoined(remoteParticipant('remote-1'));
+    });
+    expect(ids).toEqual(['remote-1']);
+
+    await act(async () => {
+      await ctx!.join('token');
+    });
+    expect(ctx!.connectionState).toBe('connected');
+    expect(IVSStage._getActiveStageForTests()).toBe(ctx!.stage);
+  });
+
+  it('auto-joins once under StrictMode', async () => {
+    render(
+      <React.StrictMode>
+        <IVSStageProvider token="token">{null}</IVSStageProvider>
+      </React.StrictMode>
+    );
+    await settle();
+    expect(mockNative().module.joinStage).toHaveBeenCalledTimes(1);
+    expect(mockNative().module.leaveStage).not.toHaveBeenCalled();
+  });
+
+  it('leaves and disposes its stage on unmount', async () => {
+    let stage: IVSStage | null = null;
+    function StageProbe() {
+      stage = useStage().stage;
+      return null;
+    }
+    const view = render(
+      <IVSStageProvider token="token">
+        <StageProbe />
+      </IVSStageProvider>
+    );
+    await settle();
+    expect(IVSStage._getActiveStageForTests()).toBe(stage);
+
+    view.unmount();
+    await settle();
+    expect(mockNative().module.leaveStage).toHaveBeenCalledTimes(1);
+    expect(IVSStage._getActiveStageForTests()).toBeNull();
+    await expect(stage!.join('token')).rejects.toMatchObject({
+      code: 'disposed',
+    });
+  });
+
+  it('unmount during a pending auto-join leaves the slot free', async () => {
+    let resolveJoin: () => void = () => undefined;
+    (mockNative().module.joinStage as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveJoin = resolve;
+        })
+    );
+    const view = render(
+      <IVSStageProvider token="token">{null}</IVSStageProvider>
+    );
+    await waitFor(() =>
+      expect(mockNative().module.joinStage).toHaveBeenCalled()
+    );
+
+    view.unmount();
+    await settle();
+    resolveJoin();
+    await settle();
+    expect(IVSStage._getActiveStageForTests()).toBeNull();
+
+    const next = new IVSStage();
+    await next.join('token-b');
+    expect(IVSStage._getActiveStageForTests()).toBe(next);
+    next.dispose();
+  });
+
+  it('starts a new stage when its effects are re-created after a teardown', async () => {
+    let ids: string[] = [];
+    let stage: IVSStage | null = null;
+    function LifecycleProbe() {
+      ids = useParticipants().map((p) => p.participantId);
+      stage = useStage().stage;
+      return null;
+    }
+    const tree = (mode: 'visible' | 'hidden') => (
+      <React.Activity mode={mode}>
+        <IVSStageProvider>
+          <LifecycleProbe />
+        </IVSStageProvider>
+      </React.Activity>
+    );
+    const view = render(tree('visible'));
+    await settle();
+    const first = stage;
+
+    view.rerender(tree('hidden'));
+    await settle();
+    expect(mockNative().module.leaveStage).toHaveBeenCalledTimes(1);
+
+    view.rerender(tree('visible'));
+    await settle();
+    expect(stage).not.toBe(first);
+    await act(async () => {
+      mockNative().emit.participantJoined(remoteParticipant('remote-1'));
+    });
+    expect(ids).toEqual(['remote-1']);
+  });
+});
+
+describe('IVSStageProvider failure handling', () => {
+  beforeEach(resetMock);
+  afterEach(() => {
+    IVSStage._resetActiveStageForTests();
+  });
+
+  it.each([
+    ['setMicrophoneEnabled', 'microphoneEnabled', true],
+    ['setCameraEnabled', 'cameraEnabled', true],
+    ['setPublishEnabled', 'publishEnabled', false],
+  ] as const)(
+    'a rejected %s keeps the value it had',
+    async (method, flag, current) => {
+      let media: ReturnType<typeof useLocalMedia> | null = null;
+      function MediaProbe() {
+        media = useLocalMedia();
+        return null;
+      }
+      render(
+        <IVSStageProvider>
+          <MediaProbe />
+        </IVSStageProvider>
+      );
+      await settle();
+      expect(media![flag]).toBe(current);
+
+      (mockNative().module[method] as jest.Mock).mockRejectedValueOnce(
+        new Error('transient')
+      );
+      // Same value as now: rolling back to the opposite would be wrong.
+      await act(async () => {
+        await media![method](current).catch(() => undefined);
+      });
+      expect(media![flag]).toBe(current);
+    }
+  );
+
+  it('applies events after a failed start-up read', async () => {
+    let ids: string[] = [];
+    let error: unknown = null;
+    function FailureProbe() {
+      ids = useParticipants().map((p) => p.participantId);
+      error = useStage().error;
+      return null;
+    }
+    (mockNative().module.readState as jest.Mock).mockRejectedValueOnce(
+      new Error('transient')
+    );
+    render(
+      <IVSStageProvider>
+        <FailureProbe />
+      </IVSStageProvider>
+    );
+    await waitFor(() =>
+      expect(mockNative().module.listParticipants).toHaveBeenCalled()
+    );
+    // Arrives while start-up is still pending, so it is buffered.
+    await act(async () => {
+      mockNative().emit.participantJoined(remoteParticipant('remote-1'));
+    });
+    await settle();
+    expect(error).not.toBeNull();
+    expect(ids).toEqual(['remote-1']);
+
+    await act(async () => {
+      mockNative().emit.participantLeft({ participantId: 'remote-1' });
+    });
+    expect(ids).toEqual([]);
   });
 });

@@ -168,11 +168,11 @@ export function IVSStageProvider({
   videoConfig,
   joinOptions,
 }: IVSStageProviderProps) {
-  const stageRef = useRef<IVSStage | null>(null);
-  if (stageRef.current == null) {
-    stageRef.current = new IVSStage();
-  }
-  const stage = stageRef.current;
+  // State, not a ref: the instance is replaced when its effects are re-created
+  // after a teardown that really ran (see the mount effect).
+  const [stage, setStage] = useState(() => new IVSStage());
+  const pendingTeardown = useRef<{ cancelled: boolean } | null>(null);
+  const retiredStage = useRef<IVSStage | null>(null);
 
   const [connectionState, setConnectionState] =
     useState<StageConnectionState>('disconnected');
@@ -187,6 +187,16 @@ export function IVSStageProvider({
   const [audioRoute, setAudioRoute] =
     useState<IVSAudioRoute>(DEFAULT_AUDIO_ROUTE);
   const [error, setError] = useState<IVSError | null>(null);
+
+  // Last committed values, restored when an optimistic toggle is rejected.
+  const committed = useRef({
+    publishEnabled,
+    microphoneEnabled,
+    cameraEnabled,
+  });
+  useEffect(() => {
+    committed.current = { publishEnabled, microphoneEnabled, cameraEnabled };
+  }, [publishEnabled, microphoneEnabled, cameraEnabled]);
 
   // Stable identity cache for participant objects (referential stability).
   const participantCache = useRef(new Map<string, IVSParticipantInfo>());
@@ -228,6 +238,21 @@ export function IVSStageProvider({
   }, [stage]);
 
   useEffect(() => {
+    if (retiredStage.current === stage) {
+      // The teardown ran and the effects are being created again (an
+      // <Activity> shown after being hidden). Start over on a new instance.
+      participantCache.current = new Map();
+      setParticipants([]);
+      setStage(new IVSStage());
+      return;
+    }
+    // StrictMode and Fast Refresh replay effects (cleanup, then setup) within
+    // one tick. Cancel the teardown the cleanup queued and keep the instance.
+    if (pendingTeardown.current != null) {
+      pendingTeardown.current.cancelled = true;
+      pendingTeardown.current = null;
+    }
+
     let cancelled = false;
     const pendingEvents: Array<() => void> = [];
     let snapshotReady = false;
@@ -237,6 +262,13 @@ export function IVSStageProvider({
         fn();
       } else {
         pendingEvents.push(fn);
+      }
+    };
+
+    const flushPending = () => {
+      snapshotReady = true;
+      for (const fn of pendingEvents.splice(0)) {
+        fn();
       }
     };
 
@@ -322,11 +354,7 @@ export function IVSStageProvider({
           }
           return stabilizeParticipants(Array.from(byId.values()));
         });
-        snapshotReady = true;
-        for (const fn of pendingEvents) {
-          fn();
-        }
-        pendingEvents.length = 0;
+        flushPending();
         try {
           const route = await stage.getAudioRoute();
           if (!cancelled) {
@@ -338,6 +366,9 @@ export function IVSStageProvider({
       } catch (e) {
         if (!cancelled) {
           setError(IVSError.fromUnknown(e));
+          // No snapshot to reconcile against: apply what was buffered and
+          // stop buffering, or every later event would be held forever.
+          flushPending();
         }
       }
     })();
@@ -345,26 +376,38 @@ export function IVSStageProvider({
     return () => {
       cancelled = true;
       unsubscribers.forEach((unsub) => unsub());
-      const instance = stage;
-      instance
-        .leave()
-        .catch(() => undefined)
-        .finally(() => {
-          instance.dispose();
-        });
+      const teardown = { cancelled: false };
+      pendingTeardown.current = teardown;
+      // Deferred by a microtask so an effect replay can cancel it. A real
+      // unmount has no re-run, so the instance leaves and is disposed.
+      Promise.resolve().then(() => {
+        if (teardown.cancelled) {
+          return;
+        }
+        retiredStage.current = stage;
+        stage
+          .leave()
+          .catch(() => undefined)
+          .finally(() => {
+            stage.dispose();
+          });
+      });
     };
     // Intentionally mount-once for the Stage instance lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage]);
 
   useEffect(() => {
+    if (retiredStage.current === stage) {
+      return;
+    }
     stage.setDefaultSubscribeType(subscribe).catch((e) => {
       setError(IVSError.fromUnknown(e));
     });
   }, [stage, subscribe]);
 
   useEffect(() => {
-    if (videoConfig == null) {
+    if (videoConfig == null || retiredStage.current === stage) {
       return;
     }
     stage.setVideoConfig(videoConfig).catch((e) => {
@@ -374,6 +417,9 @@ export function IVSStageProvider({
 
   useEffect(() => {
     if (token == null || token.trim().length === 0) {
+      return;
+    }
+    if (retiredStage.current === stage) {
       return;
     }
     let cancelled = false;
@@ -439,12 +485,13 @@ export function IVSStageProvider({
 
   const setPublishEnabled = useCallback(
     async (enabled: boolean) => {
+      const previous = committed.current.publishEnabled;
       setPublishEnabledState(enabled);
       try {
         await stage.setPublishEnabled(enabled);
         await refreshLocalMediaFlags();
       } catch (e) {
-        setPublishEnabledState(!enabled);
+        setPublishEnabledState(previous);
         const ivsError = IVSError.fromUnknown(e);
         setError(ivsError);
         throw ivsError;
@@ -455,11 +502,12 @@ export function IVSStageProvider({
 
   const setMicrophoneEnabled = useCallback(
     async (enabled: boolean) => {
+      const previous = committed.current.microphoneEnabled;
       setMicrophoneEnabledState(enabled);
       try {
         await stage.setMicrophoneEnabled(enabled);
       } catch (e) {
-        setMicrophoneEnabledState(!enabled);
+        setMicrophoneEnabledState(previous);
         const ivsError = IVSError.fromUnknown(e);
         setError(ivsError);
         throw ivsError;
@@ -470,11 +518,12 @@ export function IVSStageProvider({
 
   const setCameraEnabled = useCallback(
     async (enabled: boolean) => {
+      const previous = committed.current.cameraEnabled;
       setCameraEnabledState(enabled);
       try {
         await stage.setCameraEnabled(enabled);
       } catch (e) {
-        setCameraEnabledState(!enabled);
+        setCameraEnabledState(previous);
         const ivsError = IVSError.fromUnknown(e);
         setError(ivsError);
         throw ivsError;
