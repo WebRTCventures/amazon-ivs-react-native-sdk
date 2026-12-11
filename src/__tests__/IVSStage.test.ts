@@ -75,6 +75,79 @@ describe('IVSStage', () => {
     await expect(stage.leave()).rejects.toMatchObject({ code: 'disposed' });
   });
 
+  it('dispose during a pending join rejects it and leaves the slot free', async () => {
+    let resolveJoin: () => void = () => undefined;
+    (mockNative().module.joinStage as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveJoin = resolve;
+        })
+    );
+    const a = new IVSStage();
+    const pending = a.join('token-a');
+    a.dispose();
+    resolveJoin();
+
+    await expect(pending).rejects.toMatchObject({ code: 'disposed' });
+    expect(IVSStage._getActiveStageForTests()).toBeNull();
+    // Nothing owns the native session, so it is ended.
+    expect(mockNative().module.leaveStage).toHaveBeenCalledTimes(1);
+
+    const b = new IVSStage();
+    await b.join('token-b');
+    expect(IVSStage._getActiveStageForTests()).toBe(b);
+    b.dispose();
+  });
+
+  it('a join disposed mid-flight does not end a session another instance took', async () => {
+    let resolveFirst: () => void = () => undefined;
+    (mockNative().module.joinStage as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        })
+    );
+    const a = new IVSStage();
+    const pending = a.join('token-a');
+    a.dispose();
+
+    const b = new IVSStage();
+    await b.join('token-b');
+    resolveFirst();
+
+    await expect(pending).rejects.toMatchObject({ code: 'disposed' });
+    expect(mockNative().module.leaveStage).not.toHaveBeenCalled();
+    expect(IVSStage._getActiveStageForTests()).toBe(b);
+    b.dispose();
+  });
+
+  it('holds the slot while a join is pending and frees it when the join fails', async () => {
+    let rejectJoin: (e: Error) => void = () => undefined;
+    (mockNative().module.joinStage as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectJoin = reject;
+        })
+    );
+    const a = new IVSStage();
+    const b = new IVSStage();
+    const pending = a.join('token-a');
+
+    await expect(b.join('token-b')).rejects.toMatchObject({
+      code: 'stage-in-use',
+    });
+    expect(mockNative().module.joinStage).toHaveBeenCalledTimes(1);
+
+    rejectJoin(new Error('boom'));
+    await expect(pending).rejects.toMatchObject({ code: 'join-failed' });
+    expect(IVSStage._getActiveStageForTests()).toBeNull();
+
+    await b.join('token-b');
+    expect(IVSStage._getActiveStageForTests()).toBe(b);
+    a.dispose();
+    b.dispose();
+  });
+
   it('renewToken changes local participantId and preserves userId/attributes', async () => {
     const stage = new IVSStage();
     const left: string[] = [];

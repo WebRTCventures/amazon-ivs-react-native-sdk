@@ -45,6 +45,10 @@ type Subscription = { remove(): void };
 /** Process-wide active-stage slot. Enforced on join(), not in the constructor. */
 let activeStage: IVSStage | null = null;
 
+function holdSlot(stage: IVSStage) {
+  activeStage = stage;
+}
+
 function mapStream(stream: NativeStageStreamInfo): IVSStageStreamInfo {
   return {
     mediaType: parseMediaType(stream.mediaType),
@@ -201,7 +205,8 @@ export class IVSStage {
   /**
    * Join a stage with a participant token.
    * Connects without publishing unless `opts.publish` is true.
-   * Rejects with `stage-in-use` if another IVSStage is already joined.
+   * Rejects with `stage-in-use` if another IVSStage is joined or joining,
+   * and with `disposed` if this instance is disposed before the join settles.
    */
   async join(token: string, opts: JoinOptions = {}): Promise<void> {
     this.assertNotDisposed();
@@ -211,12 +216,35 @@ export class IVSStage {
         'Another IVSStage is already joined. Leave or dispose it before joining.'
       );
     }
+    // Hold the slot across the await so a concurrent join on another instance
+    // loses here instead of racing this one in native.
+    const previous = activeStage;
+    holdSlot(this);
     this.publishEnabled = opts.publish ?? false;
-    await wrapNative(
-      () => nativeModule().joinStage(token, { publish: this.publishEnabled }),
-      'join-failed'
-    );
-    activeStage = this;
+    try {
+      await wrapNative(
+        () => nativeModule().joinStage(token, { publish: this.publishEnabled }),
+        'join-failed'
+      );
+    } catch (error) {
+      if (activeStage === this) {
+        activeStage = previous;
+      }
+      throw error;
+    }
+    if (this.disposed) {
+      // dispose() freed the slot while native was joining. Nothing owns the
+      // session now, so end it unless another instance has taken the slot.
+      if (activeStage == null) {
+        await wrapNative(() => nativeModule().leaveStage()).catch(
+          () => undefined
+        );
+      }
+      throw new IVSError('disposed', 'IVSStage was disposed during join.');
+    }
+    if (activeStage == null) {
+      holdSlot(this);
+    }
   }
 
   /** Leave the current stage and release local streams/devices. */

@@ -239,7 +239,8 @@ join(token, opts?): Promise<void>;
 
 Join a stage with a participant token.
 Connects without publishing unless `opts.publish` is true.
-Rejects with `stage-in-use` if another IVSStage is already joined.
+Rejects with `stage-in-use` if another IVSStage is joined or joining,
+and with `disposed` if this instance is disposed before the join settles.
 
 ###### Parameters
 
