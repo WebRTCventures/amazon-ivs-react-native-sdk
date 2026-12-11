@@ -68,6 +68,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            android/build.gradle
+            example/android/*.gradle
+            example/android/app/build.gradle
+            example/android/gradle.properties
+            example/android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Assemble example debug APK
         working-directory: example/android
@@ -104,6 +111,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
+          cache-dependency-path: |
+            android/build.gradle
+            example/android/*.gradle
+            example/android/app/build.gradle
+            example/android/gradle.properties
+            example/android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Run JUnit mapping tests
         working-directory: example/android
