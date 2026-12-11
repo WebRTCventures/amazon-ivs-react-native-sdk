@@ -56,7 +56,7 @@ User-facing changes need a changeset:
 yarn changeset
 ```
 
-Release maintainers run `yarn release` after merging version PRs.
+Maintainers release from a tag through CI. The steps are in [docs/releasing.md](docs/releasing.md).
 
 ## Pull requests
 

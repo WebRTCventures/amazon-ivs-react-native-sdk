@@ -11,7 +11,7 @@ Pod::Spec.new do |s|
   s.authors      = package["author"]
 
   s.platforms    = { :ios => min_ios_version_supported }
-  s.source       = { :git => "https://github.com/WebRTCventures/amazon-ivs-react-native-sdk.git", :tag => "#{s.version}" }
+  s.source       = { :git => "https://github.com/WebRTCventures/amazon-ivs-react-native-sdk.git", :tag => "v#{s.version}" }
 
   s.source_files = "ios/**/*.{h,m,mm,swift,cpp}"
   s.exclude_files = "ios/Tests/**"

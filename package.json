@@ -38,8 +38,7 @@
     "typecheck": "tsc",
     "lint": "eslint \"**/*.{js,ts,tsx}\"",
     "test": "jest",
-    "docs:api": "typedoc",
-    "release": "changeset publish"
+    "docs:api": "typedoc"
   },
   "keywords": [
     "react-native",
@@ -98,6 +97,7 @@
     "react-native": ">=0.81.0"
   },
   "workspaces": [
+    ".",
     "example"
   ],
   "packageManager": "yarn@4.11.0",
